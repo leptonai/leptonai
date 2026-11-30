@@ -1,11 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Types of the agent sandbox run API.
+"""Types of the agent sandbox run and pool APIs.
 
 A run groups the sandboxes of one job, such as an RL training run or an
 evaluation. It fixes where on-demand sandboxes run (a dedicated node group and
 its resource shapes), bounds how many may be live, sets a deadline, and holds
 the API tokens that authenticate the sandbox lifecycle API.
+
+A pool keeps warm sandbox Pods of one image and shape ready, so a sandbox
+created from it starts in seconds.
 
 The server decodes request bodies strictly and rejects unknown fields, so
 requests are serialized without unset fields. Times are Unix milliseconds.
@@ -19,7 +22,8 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .deployment import QueueConfig, ReservationConfig
+from .affinity import LeptonResourceAffinity
+from .deployment import EnvVar, Mount, QueueConfig, ReservationConfig
 
 # A run API token: 32 to 64 letters, digits, ".", "_", "~" or "-". A token
 # added to a run also needs at least 12 distinct characters.
@@ -324,3 +328,105 @@ class AgentSandboxRunAuditReport(BaseModel):
     exec_access_available: bool = False
     entries: List[AgentSandboxRunAuditEntry] = Field(default_factory=list)
     truncated: bool = False
+
+
+class AgentSandboxPoolState(str, Enum):
+    """Values of a pool's ``status.state``."""
+
+    PREPARING = "Preparing"
+    READY = "Ready"
+    DRAINING = "Draining"
+    DRAINED = "Drained"
+    FAILED = "Failed"
+
+
+class AgentSandboxPoolDesired(str, Enum):
+    """Values of a pool's ``spec.desired``; Active to Draining is one way."""
+
+    ACTIVE = "Active"
+    DRAINING = "Draining"
+
+
+# The one service of a pool is named "main".
+AGENT_SANDBOX_POOL_SERVICE = "main"
+
+
+class AgentSandboxPoolService(BaseModel):
+    name: str = AGENT_SANDBOX_POOL_SERVICE
+    # Used exactly as written; give a digest for identical content.
+    image: str
+    # The command a sandbox from the pool runs when it gives none.
+    command: Optional[List[str]] = None
+
+
+class AgentSandboxPoolResources(BaseModel):
+    resource_shape: str
+    # Node selection within the pool's node group.
+    affinity: Optional[LeptonResourceAffinity] = None
+
+
+class LeptonAgentSandboxPoolUserSpec(BaseModel):
+    """The spec of a pool.
+
+    Required at create: ``dedicated_node_group``, ``services`` (exactly one,
+    named ``main``), ``resources.resource_shape`` and ``pool_max`` (at most
+    20,000).
+
+    Only the capacity (``pool_min``, ``pool_max``, ``buffer_min``,
+    ``buffer_max``) and ``desired`` change after create; they must satisfy
+    ``0 <= pool_min <= pool_max`` and ``0 <= buffer_min <= buffer_max <=
+    pool_max``. ``pool_min`` and ``buffer_min`` default to 0 and
+    ``buffer_max`` to ``buffer_min``. The buffer is the number of idle warm
+    Pods the pool keeps.
+    """
+
+    dedicated_node_group: Optional[str] = None
+    services: Optional[List[AgentSandboxPoolService]] = None
+    resources: Optional[AgentSandboxPoolResources] = None
+    envs: Optional[List[EnvVar]] = None
+    mounts: Optional[List[Mount]] = None
+    image_pull_secrets: Optional[List[str]] = None
+    queue_config: Optional[QueueConfig] = None
+    reservation_config: Optional[ReservationConfig] = None
+    pool_min: Optional[int] = None
+    pool_max: Optional[int] = None
+    buffer_min: Optional[int] = None
+    buffer_max: Optional[int] = None
+    # An AgentSandboxPoolDesired value.
+    desired: Optional[str] = None
+
+
+class AgentSandboxFrozenProfile(BaseModel):
+    """The image and resources the server admitted at create; fixed."""
+
+    is_adaptive: Optional[bool] = None
+    image: Optional[str] = None
+    requests: Optional[Dict[str, str]] = None
+    limits: Optional[Dict[str, str]] = None
+    gpu_count: Optional[int] = None
+    gpu_type: Optional[str] = None
+
+
+class AgentSandboxPoolSupply(BaseModel):
+    total: Optional[int] = None
+    allocated: Optional[int] = None
+    available: Optional[int] = None
+    observed_at: Optional[int] = None
+
+
+class LeptonAgentSandboxPoolStatus(BaseModel):
+    frozen_profile: Optional[AgentSandboxFrozenProfile] = None
+    profile_hash: Optional[str] = None
+    observed_generation: Optional[int] = None
+    # An AgentSandboxPoolState value.
+    state: Optional[str] = None
+    # The name a sandbox create's poolRef extension takes; empty until set.
+    native_pool_name: Optional[str] = None
+    supply: Optional[AgentSandboxPoolSupply] = None
+    conditions: Optional[List[AgentSandboxCondition]] = None
+
+
+class LeptonAgentSandboxPool(BaseModel):
+    metadata: Optional[AgentSandboxMetadata] = None
+    spec: Optional[LeptonAgentSandboxPoolUserSpec] = None
+    status: Optional[LeptonAgentSandboxPoolStatus] = None

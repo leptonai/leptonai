@@ -128,3 +128,76 @@ overwriting a change made since you read the run; prefer `add_api_token` and
 Errors raise `ClientError` (4xx) or `ServerError` (5xx) from
 `leptonai.api.v2.api_resource`; `error.response` holds the response, with
 token values redacted.
+
+## Pools
+
+A **pool** keeps warm Pods of one image and resource shape ready on a node
+group, so a sandbox taken from it starts in seconds. The pool fixes the
+image, shape, environment, mounts, priority and reservation; only its
+capacity changes later:
+
+- `pool_max`: most Pods the pool may hold, warm or taken (at most 20,000);
+- `pool_min`: fewest Pods it keeps;
+- `buffer_min` and `buffer_max`: how many idle warm Pods it keeps.
+
+A pool is `Preparing` until its first warm Pods are up, then `Ready`.
+Draining it (`Draining`, then `Drained`) is one way.
+
+### With the CLI
+
+```bash
+lep sandbox pool create -n warm-py -ng my-node-group -rs cpu.small \
+  --container-image python:3.12-slim --command "sleep infinity" \
+  --pool-max 50 --buffer-min 5 --buffer-max 10 --wait
+lep sandbox pool list
+lep sandbox pool update -n warm-py --pool-max 100 --buffer-min 10 --buffer-max 20
+lep sandbox pool sandboxes -n warm-py     # sandboxes taken from the pool
+lep sandbox pool drain -n warm-py
+lep sandbox pool remove -n warm-py
+```
+
+The image is used exactly as written; pin a digest when every sandbox must
+run the same content. `-e`, `-s`, `--mount`, `--read-only-mount`,
+`--image-pull-secrets`, `-ni`, `-qp`, `-cbp`, `-cp`, `--with-reservation`
+and `--allow-burst-to-other-reservation` work as for `lep job create`, and
+every sandbox taken from the pool inherits them.
+
+`lep sandbox pool sandboxes` lists only sandboxes of runs you can see. A
+sandbox whose run was deleted shows as `(deleted)`, to workspace admins only.
+
+### With the SDK
+
+```python
+from leptonai.api.v2 import APIClient
+from leptonai.api.v2.types.agent_sandbox import (
+    AgentSandboxMetadata,
+    AgentSandboxPoolResources,
+    AgentSandboxPoolService,
+    LeptonAgentSandboxPool,
+    LeptonAgentSandboxPoolUserSpec,
+)
+
+pools = APIClient().agent_sandbox_pool
+pools.create(
+    LeptonAgentSandboxPool(
+        metadata=AgentSandboxMetadata(name="warm-py"),
+        spec=LeptonAgentSandboxPoolUserSpec(
+            dedicated_node_group="my-node-group",
+            services=[
+                AgentSandboxPoolService(
+                    image="python:3.12-slim", command=["sleep", "infinity"]
+                )
+            ],
+            resources=AgentSandboxPoolResources(resource_shape="cpu.small"),
+            pool_max=50,
+            buffer_min=5,
+            buffer_max=10,
+        ),
+    )
+)
+pool = pools.wait_for_state("warm-py", ["Ready", "Failed"])
+pools.update("warm-py", pool_max=100)
+pools.drain("warm-py")
+pools.delete("warm-py")
+```
+

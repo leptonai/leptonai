@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Agent sandbox runs.
+"""Agent sandbox runs and pools.
 
 A run fixes where its on-demand sandboxes run, how many may be live and until
-when, and holds the API tokens of the sandbox lifecycle API. Example::
+when, and holds the API tokens of the sandbox lifecycle API. A pool keeps warm
+sandbox Pods of one image and shape ready. Example::
 
     from datetime import timedelta
     from leptonai.api.v2 import APIClient
@@ -51,6 +52,8 @@ from .types.agent_sandbox import (
     AgentSandboxRunAuditReport,
     AgentSandboxRunAPIToken,
     AgentSandboxRunDesired,
+    AgentSandboxPoolDesired,
+    LeptonAgentSandboxPool,
     LeptonAgentSandboxRun,
     agent_sandbox_api_token_id,
     check_agent_sandbox_api_token,
@@ -379,6 +382,66 @@ class AgentSandboxRunAPI(_AgentSandboxObjectAPI[LeptonAgentSandboxRun]):
             params["limit"] = limit
         response = self._get(f"{self._path(name_or_run)}/audit", params=params)
         return self.ensure_type(response, AgentSandboxRunAuditReport)
+
+
+class AgentSandboxPoolAPI(_AgentSandboxObjectAPI[LeptonAgentSandboxPool]):
+    """Create, resize and remove agent sandbox pools (``client.agent_sandbox_pool``).
+
+    A pool keeps warm Pods of one image and resource shape on a node group.
+    A sandbox created from it starts in seconds and inherits the pool's
+    environment, mounts, priority and reservation.
+    """
+
+    _PATH = "/agent-sandbox-pools"
+    _MODEL = LeptonAgentSandboxPool
+    _KIND = "pool"
+
+    def create(self, pool: LeptonAgentSandboxPool) -> LeptonAgentSandboxPool:
+        """Create a pool and return it.
+
+        ``pool.metadata`` takes ``name`` and, optionally, ``visibility``. See
+        :class:`~leptonai.api.v2.types.agent_sandbox.LeptonAgentSandboxPoolUserSpec`
+        for the spec. The pool is usable once its state is ``Ready``.
+        """
+        return self._create(pool)
+
+    def update(
+        self,
+        name_or_pool: Union[str, LeptonAgentSandboxPool],
+        *,
+        pool_min: Optional[int] = None,
+        pool_max: Optional[int] = None,
+        buffer_min: Optional[int] = None,
+        buffer_max: Optional[int] = None,
+        desired: Optional[Union[str, AgentSandboxPoolDesired]] = None,
+    ) -> LeptonAgentSandboxPool:
+        """Resize a pool, or drain it with ``desired="Draining"``.
+
+        Only the capacity and ``desired`` change after create. A draining
+        pool cannot be resized or reactivated.
+        """
+        spec: Dict[str, Any] = {}
+        for key, value in (
+            ("pool_min", pool_min),
+            ("pool_max", pool_max),
+            ("buffer_min", buffer_min),
+            ("buffer_max", buffer_max),
+        ):
+            if value is not None:
+                spec[key] = value
+        if desired is not None:
+            spec["desired"] = AgentSandboxPoolDesired(desired).value
+        if not spec:
+            raise ValueError("Nothing to update.")
+        response = self._patch(self._path(name_or_pool), json={"spec": spec})
+        return self.ensure_type(response, LeptonAgentSandboxPool)
+
+    def drain(
+        self, name_or_pool: Union[str, LeptonAgentSandboxPool]
+    ) -> LeptonAgentSandboxPool:
+        """Stop the pool from serving new sandboxes and let its warm Pods go.
+        Sandboxes already taken keep running. Cannot be undone."""
+        return self.update(name_or_pool, desired=AgentSandboxPoolDesired.DRAINING)
 
 
 def _resource_version(name_or_run: RunLike) -> Optional[str]:
