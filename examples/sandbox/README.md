@@ -201,3 +201,116 @@ pools.drain("warm-py")
 pools.delete("warm-py")
 ```
 
+## Sandboxes
+
+The sandbox lifecycle API creates and manages a run's sandboxes. It does not
+take your workspace login: it takes one of the run's tokens, and sees only
+that run's sandboxes. The `lep sandbox` commands get the token from:
+
+- `--run NAME`, which reads a token of the run (as its creator or a
+  workspace admin);
+- `--token-stdin`, such as `lep sandbox list --token-stdin < token.txt`;
+- or the `LEPTON_SANDBOX_RUN_TOKEN` environment variable.
+
+### Create
+
+An on-demand sandbox takes an image and one of the run's resource shapes. A
+sandbox from a pool takes the pool's image, shape, mounts and priority:
+
+```bash
+lep sandbox create -r rl-42 -rs cpu.small --container-image python:3.12-slim \
+  --command "sleep infinity" --lifetime 1h -l task=t-17
+lep sandbox create -r rl-42 --pool warm-py
+```
+
+`create` waits until the sandbox is `Running`. A sandbox lives until
+`--lifetime` passes, or until the run's deadline without it.
+
+On-demand sandboxes also take, per sandbox:
+
+- `--mount` and `--read-only-mount`: `node-nfs` or `node-local` volumes of
+  the run's node group;
+- `-qp`, `-cbp` and `-cp`: priority and preemption (`lep sandbox run
+  priorities` lists the run's priorities);
+- `-ni`: nodes of the run's node group;
+- `--network-policy-file`: an egress policy, such as
+  `{"defaultAction": "deny", "egress": [{"action": "allow", "target": "pypi.org"}]}`.
+
+**Request IDs.** A create carries a request ID (`--request-id`, else a
+random one). Sending the same create again returns the same sandbox instead
+of a second one, so a create can be retried safely. The server answers a
+create within about two minutes; a sandbox still starting then, such as
+during a long image pull, is waited for by sending the create again until
+`--create-timeout` (default 15 minutes) passes.
+
+**Capacity.** A create beyond the run's `max_concurrent` or `max_on_demand`
+fails with reason `MAX_CONCURRENT` or `MAX_ON_DEMAND`; one from a pool with
+no warm Pod fails with `POOL_CAPACITY_EXHAUSTED` and says when to retry.
+
+### Manage
+
+```bash
+lep sandbox list -r rl-42 -s Running -l task=t-17
+lep sandbox get -r rl-42 --id <id>
+lep sandbox renew -r rl-42 --id <id> --lifetime 2h   # at most the run's deadline
+lep sandbox label -r rl-42 --id <id> -l stage=eval --unset task
+lep sandbox remove -r rl-42 --id <id>
+```
+
+### Run commands in a sandbox
+
+`lep sandbox endpoint` prints where to reach a sandbox port; the default is
+the port of the sandbox's command execution daemon. Requests also need the
+access headers, which `--show-headers` prints; they are credentials, so do
+not log them:
+
+```bash
+lep sandbox endpoint -r rl-42 --id <id> --show-headers
+```
+
+To run commands and move files, use the OpenSandbox SDK with the domain
+`<gateway host>/api/v2/workspaces/<workspace>/sandbox`, protocol `https`
+and the run token as its API key.
+
+### With the SDK
+
+```python
+from datetime import timedelta
+
+from leptonai.api.v2 import APIClient
+from leptonai.api.v2.sandbox import SandboxAPIError
+
+client = APIClient()
+sandboxes = client.agent_sandbox_run.lifecycle("rl-42")
+
+created = sandboxes.create(
+    image="python:3.12-slim",
+    resource_shape="cpu.small",
+    entrypoint=["sleep", "infinity"],
+    timeout=timedelta(hours=1),
+    metadata={"task": "t-17"},
+)
+warm = sandboxes.create(pool="warm-py")
+
+endpoint = sandboxes.get_endpoint(created.id)  # endpoint.url, endpoint.headers
+sandboxes.renew(created.id, timedelta(hours=2))
+sandboxes.update_metadata(created.id, {"stage": "eval", "task": None})
+for box in sandboxes.list_all(states=["Running"]):
+    print(box.id, box.state, box.expires_at)
+sandboxes.delete(created.id)
+```
+
+Someone who is not the run's owner builds the client from a token instead:
+
+```python
+from leptonai.api.v2.sandbox import SandboxLifecycleAPI, lifecycle_url
+
+sandboxes = SandboxLifecycleAPI(lifecycle_url(client.url), token)
+```
+
+Errors raise `SandboxAPIError`, with the HTTP `status_code`, the `code`,
+the `reason` (such as `MAX_CONCURRENT` or `RUN_NOT_ACTIVE`), the
+`sandbox_id` it concerns and `retry_after`. A create still starting after
+`create_timeout` raises `SandboxCreateTimeout`; the sandbox keeps starting,
+and calling `create` again with the same `request_id` waits for it.
+

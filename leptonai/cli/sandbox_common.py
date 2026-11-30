@@ -6,7 +6,9 @@ Data goes to stdout (tables, JSON, token values); notices, prompts and
 progress go to stderr, so a command's output can be captured or piped.
 """
 
+import functools
 import json
+import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -185,3 +187,56 @@ def split_csv(values: Iterable[str]) -> List[str]:
     for value in values or ():
         out.extend(v.strip() for v in value.split(",") if v.strip())
     return out
+
+
+# A run token for the sandbox commands, when neither --token-stdin nor --run
+# gives one. Tokens are never taken as command-line arguments.
+RUN_TOKEN_ENV = "LEPTON_SANDBOX_RUN_TOKEN"
+
+
+def token_options(func):
+    """Add ``--run/-r`` and ``--token-stdin``: how a sandbox command gets its
+    run token."""
+    func = click.option(
+        "--token-stdin",
+        is_flag=True,
+        default=False,
+        help="Read the run token from stdin.",
+    )(func)
+    return click.option(
+        "--run",
+        "-r",
+        default=None,
+        help=(
+            "Run of the sandboxes; reads its token (run owner or admin). Without"
+            f" it, the token comes from --token-stdin or ${RUN_TOKEN_ENV}."
+        ),
+    )(func)
+
+
+def run_token(run: Optional[str], token_stdin: bool, client) -> str:
+    if token_stdin:
+        return read_stdin_secret("run token")
+    if run:
+        return client.agent_sandbox_run.get_api_token(run)
+    token = os.environ.get(RUN_TOKEN_ENV, "").strip()
+    if token:
+        return token
+    raise click.UsageError(
+        f"Give the run with --run, or its token with --token-stdin or ${RUN_TOKEN_ENV}."
+    )
+
+
+def sandbox_errors(func):
+    """Turn lifecycle API errors into a one-line message and exit code 1."""
+    from leptonai.api.v2.sandbox import SandboxAPIError
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except SandboxAPIError as e:
+            hint = f" Retry after {e.retry_after:g}s." if e.retry_after else ""
+            raise click.ClickException(f"{e}{hint}") from None
+
+    return wrapper
