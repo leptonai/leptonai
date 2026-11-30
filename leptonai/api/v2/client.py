@@ -35,7 +35,7 @@ from .finetune import FineTuneAPI
 from .raycluster import RayClusterAPI
 from .slurm import SlurmAPI
 from .dynamo import DynamoGraphDeploymentAPI
-from .agent_sandbox import AgentSandboxRunAPI
+from .agent_sandbox import AgentSandboxPoolAPI, AgentSandboxRunAPI
 
 
 from .utils import (
@@ -352,6 +352,7 @@ class APIClient(object):
         self.dynamo = DynamoGraphDeploymentAPI(self)
         # Agent sandbox runs; the sandbox lifecycle API uses a run's tokens.
         self.agent_sandbox_run = AgentSandboxRunAPI(self)
+        self.agent_sandbox_pool = AgentSandboxPoolAPI(self)
 
         # Deployment ("endpoint") and pod ("devpod") each have two backing
         # implementations: the legacy /deployments-based API and the new
