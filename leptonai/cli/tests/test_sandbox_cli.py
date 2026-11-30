@@ -267,3 +267,122 @@ def test_renew_label_and_remove(api):
     assert _body(api.calls[0]) == {"expiresAt": "2026-12-01T10:00:00Z"}
     assert _body(api.calls[1]) == {"team": "eval", "old": None}
     assert api.calls[2].request.method == "DELETE"
+
+
+POLICY_URL = f"{URL}/sandboxes/sb-1/networkpolicy"
+
+
+def test_network_get_prints_rules(api):
+    api.add(
+        responses.GET,
+        POLICY_URL,
+        json={
+            "status": "ok",
+            "mode": "enforcing",
+            "policy": {
+                "defaultAction": "deny",
+                "egress": [
+                    {"action": "allow", "target": "pypi.org"},
+                    {"action": "deny", "target": "", "ports": [22, 23]},
+                ],
+            },
+        },
+    )
+
+    result = invoke("network", "get", "--id", "sb-1", env={RUN_TOKEN_ENV: TOKEN})
+
+    assert result.exit_code == 0, result.output
+    assert "Mode enforcing, default deny" in result.stdout
+    assert "pypi.org" in result.stdout and "22,23" in result.stdout
+
+
+def test_network_set_add_and_remove(api, tmp_path):
+    policy = tmp_path / "p.json"
+    policy.write_text(
+        json.dumps({
+            "defaultAction": "allow",
+            "egress": [{"action": "deny", "target": "1.2.3.4"}],
+        })
+    )
+    for method in (responses.PUT, responses.PUT, responses.PATCH, responses.DELETE):
+        api.add(method, POLICY_URL, json={"status": "ok", "mode": "enforcing"})
+    env = {RUN_TOKEN_ENV: TOKEN}
+
+    from_file = invoke("network", "set", "--id", "sb-1", "--file", str(policy), env=env)
+    deny_all = invoke(
+        "network", "set", "--id", "sb-1", "--default-action", "deny", env=env
+    )
+    added = invoke(
+        "network", "add", "--id", "sb-1", "--action", "allow", "--target",
+        "10.0.0.0/8", "--ports", "443,8443", env=env,
+    )  # fmt: skip
+    removed = invoke(
+        "network", "remove", "--id", "sb-1", "--target", "pypi.org", "--port-only",
+        env=env,
+    )  # fmt: skip
+
+    for result in (from_file, deny_all, added, removed):
+        assert result.exit_code == 0, result.output
+    assert _body(api.calls[0]) == {
+        "defaultAction": "allow",
+        "egress": [{"action": "deny", "target": "1.2.3.4"}],
+    }
+    assert _body(api.calls[1]) == {"defaultAction": "deny", "egress": []}
+    assert _body(api.calls[2]) == [
+        {"action": "allow", "target": "10.0.0.0/8", "ports": [443, 8443]}
+    ]
+    assert _body(api.calls[3]) == ["pypi.org", ""]
+
+
+def test_network_add_needs_a_target_or_ports():
+    result = invoke(
+        "network",
+        "add",
+        "--id",
+        "sb-1",
+        "--action",
+        "allow",
+        env={RUN_TOKEN_ENV: TOKEN},
+    )
+    assert result.exit_code != 0
+    assert "--target, --ports or both" in result.output
+
+
+def test_logs_print_the_content_and_warn_on_stderr(api):
+    api.add(
+        responses.GET,
+        f"{URL}/sandboxes/sb-1/diagnostics/logs",
+        json={
+            "content": "line 1\nline 2\n",
+            "truncated": True,
+            "warnings": ["kubelet unavailable"],
+        },
+    )
+
+    result = invoke("logs", "--id", "sb-1", env={RUN_TOKEN_ENV: TOKEN})
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "line 1\nline 2\n"
+    assert "kubelet unavailable" in result.stderr
+    assert "cut to its size limit" in result.stderr
+
+
+def test_events_and_context(api):
+    api.add(
+        responses.GET,
+        f"{URL}/sandboxes/sb-1/diagnostics/events",
+        json={"content": "Pulled image"},
+    )
+    api.add(
+        responses.GET,
+        f"{URL}/sandboxes/sb-1/diagnostics/context",
+        json={"sandboxId": "sb-1", "backendIdentifiers": {"podName": "p"}},
+    )
+    env = {RUN_TOKEN_ENV: TOKEN}
+
+    events = invoke("events", "--id", "sb-1", "--scope", "runtime", env=env)
+    context = invoke("context", "--id", "sb-1", env=env)
+
+    assert events.stdout == "Pulled image\n"
+    assert parse_qs(urlparse(api.calls[0].request.url).query) == {"scope": ["runtime"]}
+    assert json.loads(context.stdout)["backendIdentifiers"] == {"podName": "p"}

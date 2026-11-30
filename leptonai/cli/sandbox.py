@@ -19,6 +19,8 @@ from leptonai.api.v2.types.sandbox import (
     SANDBOX_EXECD_PORT,
     Sandbox,
     SandboxNetworkPolicy,
+    SandboxNetworkPolicyStatus,
+    SandboxNetworkRule,
 )
 
 from .sandbox_common import (
@@ -363,6 +365,198 @@ def remove(run, token_stdin, sandbox_ids, yes, wait):
             console.print(f"Sandbox [bold]{sandbox_id}[/] deleted.")
         else:
             console.print(f"Sandbox [bold]{sandbox_id}[/] is being deleted.")
+
+
+@sandbox.group(name="network")
+def network_group():
+    """
+    Read and change a running sandbox's egress policy.
+
+    Rules are checked in order, then the default action applies. The
+    platform's own deny rules apply on top of any policy.
+    """
+    pass
+
+
+def _print_policy(result: SandboxNetworkPolicyStatus, output_format: str) -> None:
+    if output_format == "json":
+        print_json(dump_model(result))
+        return
+    policy = result.policy
+    console.print(
+        f"Mode {result.mode or '-'}"
+        + (f", default {policy.default_action}" if policy else "")
+        + (f" ({result.reason})" if result.reason else "")
+    )
+    if policy is None:
+        notice("Read the rules with `lep sandbox network get`.")
+        return
+    table = Table()
+    for column in ("Action", "Target", "Ports"):
+        table.add_column(column)
+    for rule in policy.egress:
+        table.add_row(
+            rule.action,
+            rule.target or "(any)",
+            ",".join(str(p) for p in rule.ports or []) or "all",
+        )
+    console.print(table)
+
+
+def _ports(text: Optional[str]):
+    if not text:
+        return None
+    try:
+        return [int(p) for p in split_csv([text])]
+    except ValueError:
+        raise click.BadParameter("use PORT[,PORT...].", param_hint="--ports") from None
+
+
+@network_group.command(name="get")
+@token_options
+@click.option("--id", "sandbox_id", required=True, help="Sandbox ID.")
+@output_option
+@sandbox_errors
+def network_get(run, token_stdin, sandbox_id, output_format):
+    """Show a sandbox's egress policy."""
+    _print_policy(
+        _lifecycle(run, token_stdin).get_network_policy(sandbox_id), output_format
+    )
+
+
+@network_group.command(name="set")
+@token_options
+@click.option("--id", "sandbox_id", required=True, help="Sandbox ID.")
+@click.option(
+    "--file",
+    "policy_file",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help='JSON policy, such as {"defaultAction": "deny", "egress": [...]}.',
+)
+@click.option(
+    "--default-action",
+    type=click.Choice(["allow", "deny"]),
+    default=None,
+    help="Replace the policy with no rules and this default.",
+)
+@output_option
+@sandbox_errors
+def network_set(
+    run, token_stdin, sandbox_id, policy_file, default_action, output_format
+):
+    """Replace a sandbox's egress policy."""
+    if bool(policy_file) == bool(default_action):
+        raise click.UsageError("Give --file or --default-action.")
+    if policy_file:
+        with open(policy_file) as f:
+            policy = SandboxNetworkPolicy(**json.load(f))
+    else:
+        policy = SandboxNetworkPolicy(default_action=default_action)
+    result = _lifecycle(run, token_stdin).replace_network_policy(sandbox_id, policy)
+    _print_policy(result, output_format)
+
+
+@network_group.command(name="add")
+@token_options
+@click.option("--id", "sandbox_id", required=True, help="Sandbox ID.")
+@click.option("--action", type=click.Choice(["allow", "deny"]), required=True)
+@click.option(
+    "--target",
+    default=None,
+    help="DNS name, *.domain, IP address or CIDR. Leave out for a rule on ports alone.",
+)
+@click.option(
+    "--ports", default=None, help="PORT[,PORT...]; needs an IP or CIDR target."
+)
+@output_option
+@sandbox_errors
+def network_add(run, token_stdin, sandbox_id, action, target, ports, output_format):
+    """Put a rule ahead of a sandbox's existing ones."""
+    if not target and not ports:
+        raise click.UsageError("Give --target, --ports or both.")
+    rule = SandboxNetworkRule(action=action, target=target, ports=_ports(ports))
+    result = _lifecycle(run, token_stdin).add_network_rules(sandbox_id, [rule])
+    _print_policy(result, output_format)
+
+
+@network_group.command(name="remove")
+@token_options
+@click.option("--id", "sandbox_id", required=True, help="Sandbox ID.")
+@click.option(
+    "--target",
+    "targets",
+    multiple=True,
+    help="Target whose rules to remove; repeatable.",
+)
+@click.option(
+    "--port-only",
+    is_flag=True,
+    default=False,
+    help="Also remove the rules on ports alone, without a target.",
+)
+@output_option
+@sandbox_errors
+def network_remove(run, token_stdin, sandbox_id, targets, port_only, output_format):
+    """Remove rules from a sandbox's egress policy."""
+    selectors = list(targets) + ([""] if port_only else [])
+    if not selectors:
+        raise click.UsageError("Give --target or --port-only.")
+    result = _lifecycle(run, token_stdin).remove_network_rules(sandbox_id, selectors)
+    _print_policy(result, output_format)
+
+
+def _print_diagnostic(result, output_format: str) -> None:
+    if output_format == "json":
+        print_json(dump_model(result))
+        return
+    click.echo(result.content, nl=not result.content.endswith("\n"))
+    for warning in result.warnings:
+        notice(f"[yellow]Warning:[/] {warning}")
+    if result.truncated:
+        notice("[yellow]The output was cut to its size limit.[/]")
+
+
+@sandbox.command(name="logs")
+@token_options
+@click.option("--id", "sandbox_id", required=True, help="Sandbox ID.")
+@click.option(
+    "--scope", type=click.Choice(["all", "container"]), default="all", show_default=True
+)
+@output_option
+@sandbox_errors
+def logs(run, token_stdin, sandbox_id, scope, output_format):
+    """Print a sandbox's container output. Right after a sandbox starts,
+    it may take some seconds to appear."""
+    _print_diagnostic(
+        _lifecycle(run, token_stdin).get_logs(sandbox_id, scope), output_format
+    )
+
+
+@sandbox.command(name="events")
+@token_options
+@click.option("--id", "sandbox_id", required=True, help="Sandbox ID.")
+@click.option(
+    "--scope", type=click.Choice(["all", "runtime"]), default="all", show_default=True
+)
+@output_option
+@sandbox_errors
+def events(run, token_stdin, sandbox_id, scope, output_format):
+    """Print a sandbox's Kubernetes events, such as scheduling and image pulls."""
+    _print_diagnostic(
+        _lifecycle(run, token_stdin).get_events(sandbox_id, scope), output_format
+    )
+
+
+@sandbox.command(name="context")
+@token_options
+@click.option("--id", "sandbox_id", required=True, help="Sandbox ID.")
+@sandbox_errors
+def context(run, token_stdin, sandbox_id):
+    """Print where a sandbox runs (namespace, workload, Pod) as JSON."""
+    print_json(
+        dump_model(_lifecycle(run, token_stdin).get_diagnostic_context(sandbox_id))
+    )
 
 
 def add_command(cli_group):

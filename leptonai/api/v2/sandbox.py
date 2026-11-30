@@ -35,9 +35,13 @@ from .types.sandbox import (
     SANDBOX_EXECD_PORT,
     Sandbox,
     SandboxCreated,
+    SandboxDiagnosticContent,
+    SandboxDiagnosticContext,
     SandboxEndpoint,
     SandboxList,
     SandboxNetworkPolicy,
+    SandboxNetworkPolicyStatus,
+    SandboxNetworkRule,
 )
 
 SANDBOX_API_KEY_HEADER = "OPEN-SANDBOX-API-KEY"
@@ -469,3 +473,82 @@ class SandboxLifecycleAPI(object):
             "GET", f"{self._sandbox_path(sandbox_id)}/endpoints/{int(port)}"
         )
         return SandboxEndpoint(**response.json())
+
+    def get_network_policy(self, sandbox_id: str) -> SandboxNetworkPolicyStatus:
+        """Return a sandbox's egress policy, as last confirmed by its sidecar."""
+        response = self._call("GET", self._sandbox_path(sandbox_id) + "/networkpolicy")
+        return SandboxNetworkPolicyStatus(**response.json())
+
+    def replace_network_policy(
+        self, sandbox_id: str, policy: SandboxNetworkPolicy
+    ) -> SandboxNetworkPolicyStatus:
+        """Replace a running sandbox's egress policy.
+
+        Without ``default_action`` the default is ``deny``; an empty policy
+        denies all egress. Include every rule you want to keep.
+        """
+        response = self._call(
+            "PUT",
+            self._sandbox_path(sandbox_id) + "/networkpolicy",
+            json=_dump(policy),
+        )
+        return SandboxNetworkPolicyStatus(**response.json())
+
+    def add_network_rules(
+        self, sandbox_id: str, rules: Iterable[SandboxNetworkRule]
+    ) -> SandboxNetworkPolicyStatus:
+        """Put rules ahead of a running sandbox's existing ones.
+
+        A rule for a target that already has one replaces it. The default
+        action stays.
+        """
+        body = [_dump(r) for r in rules]
+        if not body:
+            raise ValueError("Give at least one rule.")
+        response = self._call(
+            "PATCH", self._sandbox_path(sandbox_id) + "/networkpolicy", json=body
+        )
+        return SandboxNetworkPolicyStatus(**response.json())
+
+    def remove_network_rules(
+        self, sandbox_id: str, targets: Iterable[str]
+    ) -> SandboxNetworkPolicyStatus:
+        """Remove the rules of these targets; ``""`` removes the rules on
+        ports alone. Unknown targets are ignored; the default action stays."""
+        body = list(targets)
+        if not body:
+            raise ValueError("Give at least one target.")
+        response = self._call(
+            "DELETE", self._sandbox_path(sandbox_id) + "/networkpolicy", json=body
+        )
+        return SandboxNetworkPolicyStatus(**response.json())
+
+    def get_diagnostic_context(self, sandbox_id: str) -> SandboxDiagnosticContext:
+        """Return where a sandbox runs: namespace, workload and Pod names."""
+        response = self._call(
+            "GET", self._sandbox_path(sandbox_id) + "/diagnostics/context"
+        )
+        return SandboxDiagnosticContext(**response.json())
+
+    def get_logs(self, sandbox_id: str, scope: str = "all") -> SandboxDiagnosticContent:
+        """Return a sandbox's container output. ``scope`` is ``all`` or
+        ``container``. Right after a sandbox starts, its logs may take some
+        seconds to appear."""
+        return self._diagnostic(sandbox_id, "logs", scope)
+
+    def get_events(
+        self, sandbox_id: str, scope: str = "all"
+    ) -> SandboxDiagnosticContent:
+        """Return a sandbox's Kubernetes events, such as scheduling and image
+        pull events. ``scope`` is ``all`` or ``runtime``."""
+        return self._diagnostic(sandbox_id, "events", scope)
+
+    def _diagnostic(
+        self, sandbox_id: str, kind: str, scope: str
+    ) -> SandboxDiagnosticContent:
+        response = self._call(
+            "GET",
+            f"{self._sandbox_path(sandbox_id)}/diagnostics/{kind}",
+            params={"scope": scope},
+        )
+        return SandboxDiagnosticContent(**response.json())
