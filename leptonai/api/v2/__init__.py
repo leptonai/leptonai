@@ -13,7 +13,7 @@ the platform. Typical usage::
 Resource groups (``client.deployment``, ``client.job``, ``client.pod``,
 ``client.secret``, ``client.ingress``, ``client.log``,
 ``client.raycluster``, ``client.slurm``, ``client.dynamo``, ``client.nodegroup``,
-``client.template``) each expose
+``client.template``, ``client.agent_sandbox_run``) each expose
 the operations for that resource. Data types live under
 :mod:`leptonai.api.v2.types`.
 
