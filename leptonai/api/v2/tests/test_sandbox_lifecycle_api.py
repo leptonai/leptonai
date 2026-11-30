@@ -422,3 +422,125 @@ def test_run_lifecycle_reads_the_token_and_url():
     assert sandboxes.url == URL == lifecycle_url(BASE + "/")
     assert responses.calls[1].request.headers[SANDBOX_API_KEY_HEADER] == TOKEN
     assert TOKEN not in repr(sandboxes)
+
+
+POLICY_URL = f"{URL}/sandboxes/sb-1/networkpolicy"
+
+
+@responses.activate
+def test_get_network_policy():
+    responses.add(
+        responses.GET,
+        POLICY_URL,
+        json={
+            "status": "ok",
+            "mode": "enforcing",
+            "enforcementMode": "dns",
+            "policy": {
+                "defaultAction": "deny",
+                "egress": [
+                    {"action": "allow", "target": "pypi.org"},
+                    {"action": "deny", "target": "", "ports": [22]},
+                ],
+            },
+        },
+    )
+
+    result = _api().get_network_policy("sb-1")
+
+    assert result.mode == "enforcing"
+    assert result.enforcement_mode == "dns"
+    assert result.policy.default_action == "deny"
+    assert result.policy.egress[1].ports == [22]
+
+
+@responses.activate
+def test_network_policy_changes_send_the_documented_bodies():
+    responses.add(responses.PUT, POLICY_URL, json={"status": "ok", "mode": "deny_all"})
+    responses.add(
+        responses.PATCH, POLICY_URL, json={"status": "ok", "mode": "enforcing"}
+    )
+    responses.add(
+        responses.DELETE, POLICY_URL, json={"status": "ok", "mode": "enforcing"}
+    )
+    api = _api()
+
+    api.replace_network_policy("sb-1", SandboxNetworkPolicy())
+    api.add_network_rules(
+        "sb-1",
+        [
+            SandboxNetworkRule(action="allow", target="10.0.0.0/8", ports=[443]),
+            SandboxNetworkRule(action="deny", target="*.example.com"),
+        ],
+    )
+    result = api.remove_network_rules("sb-1", ["pypi.org", ""])
+
+    assert _body(responses.calls[0]) == {"egress": []}
+    assert _body(responses.calls[1]) == [
+        {"action": "allow", "target": "10.0.0.0/8", "ports": [443]},
+        {"action": "deny", "target": "*.example.com"},
+    ]
+    assert _body(responses.calls[2]) == ["pypi.org", ""]
+    assert result.policy is None
+
+
+def test_network_rule_changes_need_content():
+    with pytest.raises(ValueError):
+        _api().add_network_rules("sb-1", [])
+    with pytest.raises(ValueError):
+        _api().remove_network_rules("sb-1", [])
+
+
+@responses.activate
+def test_diagnostics():
+    responses.add(
+        responses.GET,
+        f"{URL}/sandboxes/sb-1/diagnostics/logs",
+        json={
+            "sandboxId": "sb-1",
+            "kind": "logs",
+            "scope": "container",
+            "delivery": "inline",
+            "contentType": "text/plain; charset=utf-8",
+            "content": "hello\n",
+            "contentLength": 6,
+            "truncated": False,
+        },
+    )
+    responses.add(
+        responses.GET,
+        f"{URL}/sandboxes/sb-1/diagnostics/events",
+        json={
+            "sandboxId": "sb-1",
+            "kind": "events",
+            "scope": "all",
+            "content": "Pulled",
+            "truncated": True,
+            "warnings": ["partial"],
+        },
+    )
+    responses.add(
+        responses.GET,
+        f"{URL}/sandboxes/sb-1/diagnostics/context",
+        json={
+            "sandboxId": "sb-1",
+            "state": "Running",
+            "backendType": "kubernetes",
+            "backendIdentifiers": {"namespace": "ws-ws1", "podName": "p"},
+        },
+    )
+    api = _api()
+
+    logs = api.get_logs("sb-1", scope="container")
+    events = api.get_events("sb-1")
+    context = api.get_diagnostic_context("sb-1")
+
+    assert parse_qs(urlparse(responses.calls[0].request.url).query) == {
+        "scope": ["container"]
+    }
+    assert parse_qs(urlparse(responses.calls[1].request.url).query) == {
+        "scope": ["all"]
+    }
+    assert logs.content == "hello\n" and logs.content_length == 6
+    assert events.truncated and events.warnings == ["partial"]
+    assert context.backend_identifiers["podName"] == "p"

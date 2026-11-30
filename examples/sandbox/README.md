@@ -314,3 +314,50 @@ the `reason` (such as `MAX_CONCURRENT` or `RUN_NOT_ACTIVE`), the
 `create_timeout` raises `SandboxCreateTimeout`; the sandbox keeps starting,
 and calling `create` again with the same `request_id` waits for it.
 
+## Egress policy
+
+A running sandbox's egress policy can be read and changed. Rules are checked
+in order, then the default action applies; the platform's own deny rules
+apply on top. A pooled sandbox's policy is changed the same way.
+
+```bash
+lep sandbox network get -r rl-42 --id <id>
+lep sandbox network set -r rl-42 --id <id> --default-action deny     # deny all
+lep sandbox network set -r rl-42 --id <id> --file policy.json        # replace
+lep sandbox network add -r rl-42 --id <id> --action allow --target pypi.org
+lep sandbox network add -r rl-42 --id <id> --action allow --target 10.0.0.0/8 --ports 443
+lep sandbox network remove -r rl-42 --id <id> --target pypi.org
+```
+
+`set` replaces the whole policy, so include every rule you want to keep.
+`add` puts rules ahead of the existing ones; a rule for a target that
+already has one replaces it. A rule with `--ports` needs an IP or CIDR
+target, or no target at all; DNS names take no ports. `remove --port-only`
+removes the rules on ports alone.
+
+In the SDK: `get_network_policy`, `replace_network_policy`,
+`add_network_rules` and `remove_network_rules`. A change answers with the
+new `mode` and may leave out the rules; read them with `get_network_policy`.
+
+## Diagnostics
+
+```bash
+lep sandbox logs -r rl-42 --id <id>      # container output
+lep sandbox events -r rl-42 --id <id>    # scheduling, image pulls, restarts
+lep sandbox context -r rl-42 --id <id>   # namespace, workload and Pod names
+```
+
+Right after a sandbox starts, its logs may take some seconds to appear. In
+the SDK: `get_logs`, `get_events` and `get_diagnostic_context`.
+
+## Try it end to end
+
+[demo.py](demo.py) creates a run, optionally a pool, creates sandboxes,
+reads their endpoint, changes an egress policy, reads logs and events, and
+removes everything it created:
+
+```bash
+python examples/sandbox/demo.py --node-group my-node-group --resource-shape cpu.small
+python examples/sandbox/demo.py --node-group my-node-group --resource-shape cpu.small --with-pool
+```
+

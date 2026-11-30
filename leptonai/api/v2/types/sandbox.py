@@ -161,3 +161,47 @@ class SandboxEndpoint(_Wire):
         return f"SandboxEndpoint(endpoint={self.endpoint!r}, headers=<hidden>)"
 
     __str__ = __repr__
+
+
+class SandboxNetworkPolicyStatus(_Wire):
+    """The egress policy of a running sandbox, or the result of a change.
+
+    ``mode`` is the sidecar's, such as ``allow_all``, ``enforcing`` or
+    ``deny_all``. A read carries the ``policy``; a change may leave it out:
+    read it again with ``get_network_policy``.
+    """
+
+    status: Optional[str] = None
+    mode: Optional[str] = None
+    enforcement_mode: Optional[str] = Field(default=None, alias="enforcementMode")
+    policy: Optional[SandboxNetworkPolicy] = None
+    reason: Optional[str] = None
+
+
+class SandboxDiagnosticContext(_Wire):
+    """Where a sandbox runs, for operators."""
+
+    sandbox_id: Optional[str] = Field(default=None, alias="sandboxId")
+    state: Optional[str] = None
+    backend_type: Optional[str] = Field(default=None, alias="backendType")
+    # namespace, workloadName, workloadUid, and podName when known.
+    backend_identifiers: Dict[str, str] = Field(
+        default_factory=dict, alias="backendIdentifiers"
+    )
+
+
+class SandboxDiagnosticContent(_Wire):
+    """A sandbox's logs or Kubernetes events, as text.
+
+    Token values in text the platform generates are masked; ``truncated``
+    tells whether the text was cut to its size bound.
+    """
+
+    sandbox_id: Optional[str] = Field(default=None, alias="sandboxId")
+    kind: Optional[str] = None
+    scope: Optional[str] = None
+    content_type: Optional[str] = Field(default=None, alias="contentType")
+    content: str = ""
+    content_length: Optional[int] = Field(default=None, alias="contentLength")
+    truncated: bool = False
+    warnings: List[str] = Field(default_factory=list)
