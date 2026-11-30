@@ -31,6 +31,24 @@ class TestLepCli(unittest.TestCase):
                     self.assertEqual(result.output, f"lep, version {__version__}\n")
                     check_version.assert_not_called()
 
+    def test_newer_version_notice_goes_to_stderr(self):
+        from pathlib import Path
+        from unittest.mock import MagicMock
+
+        response = MagicMock()
+        response.json.return_value = {"info": {"version": "999.0.0"}}
+        check_file = Path(tempfile.mkdtemp()) / "latest_version_check"
+        runner = CliRunner()
+        with (
+            patch("requests.get", return_value=response),
+            patch.object(config, "VERSION_CHECK_FILE", check_file),
+        ):
+            result = runner.invoke(cli, ["workspace", "--help"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        # stdout carries only the command's result, so scripts can capture it.
+        self.assertNotIn("newer version", result.stdout)
+        self.assertIn("A newer version of leptonai (999.0.0)", result.stderr)
+
     def test_reject_empty_string_option(self):
         runner = CliRunner()
         # Use a representative command that requires a string
