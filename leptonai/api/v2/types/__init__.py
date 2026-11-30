@@ -20,6 +20,7 @@ from . import quota
 from . import raycluster
 from . import readiness
 from . import replica
+from . import sandbox
 from . import secret
 from . import shape
 from . import slurm

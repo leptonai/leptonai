@@ -30,7 +30,8 @@ sandbox Pods of one image and shape ready. Example::
             ),
         )
     )
-    token = client.agent_sandbox_run.get_api_token(run)
+    sandboxes = client.agent_sandbox_run.lifecycle(run)
+    created = sandboxes.create(image="python:3.12-slim", resource_shape="cpu.small")
 
 Workspace API errors raise :class:`~leptonai.api.v2.api_resource.ClientError`
 or :class:`~leptonai.api.v2.api_resource.ServerError`; ``error.response``
@@ -45,6 +46,7 @@ from urllib.parse import quote
 from pydantic import BaseModel
 
 from .api_resource import APIResourse, ClientError
+from .sandbox import SandboxLifecycleAPI, lifecycle_url
 from .types.agent_sandbox import (
     AGENT_SANDBOX_API_TOKEN_ID_PATTERN,
     AgentSandboxInventory,
@@ -350,6 +352,24 @@ class AgentSandboxRunAPI(_AgentSandboxObjectAPI[LeptonAgentSandboxRun]):
                 " or a workspace admin can read them."
             )
         raise ValueError(f"Run {self._name(run)} has no API token; add one.")
+
+    def lifecycle(
+        self,
+        name_or_run: RunLike,
+        token: Optional[str] = None,
+        *,
+        timeout: float = 60,
+    ) -> SandboxLifecycleAPI:
+        """Return the lifecycle API of a run, to create and manage its sandboxes.
+
+        Without ``token`` this reads one of the run's tokens, which needs the
+        run owner or a workspace admin.
+        """
+        if token is None:
+            token = self.get_api_token(name_or_run)
+        return SandboxLifecycleAPI(
+            lifecycle_url(self._client.url), token, timeout=timeout
+        )
 
     def available_priorities(self, name_or_run: RunLike) -> AgentSandboxPriorityList:
         """Return the priorities the run's on-demand sandboxes may use."""
