@@ -4,11 +4,15 @@ import os
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlparse
 
 os.environ.setdefault("LEPTON_CACHE_DIR", tempfile.mkdtemp())
 
+import pytest
+import responses
 from click.testing import CliRunner
 
+from leptonai.api.v2.client import APIClient
 from leptonai.cli.finetune import finetune
 
 
@@ -74,6 +78,82 @@ def test_finetune_list_without_filters_does_not_print_empty_filter_message():
     result, _ = _invoke([])
     assert result.exit_code == 0, result.output
     assert "match the specified filters" not in result.output
+
+
+@pytest.mark.parametrize(
+    "args, expected_page, expected_size",
+    [
+        (["-ia"], 1, 500),
+        (["--include-archived", "--page", "3"], 3, 500),
+        (["-ia", "--page-size", "20"], 1, 20),
+        (["-ia", "--page", "3", "--page-size", "20"], 3, 20),
+        ([], None, None),
+        (["--page", "3", "--page-size", "20"], 3, 20),
+    ],
+)
+def test_finetune_list_pagination(args, expected_page, expected_size):
+    result, list_all = _invoke([*args, "-u", "alice", "-l", "team:research"])
+    assert result.exit_code == 0, result.output
+    list_all.assert_called_once()
+    kwargs = list_all.call_args.kwargs
+    assert kwargs["page"] == expected_page
+    assert kwargs["page_size"] == expected_size
+    assert kwargs["created_by"] == ["alice"]
+    assert kwargs["query"] == "team=research"
+    assert kwargs["job_query_mode"] == (
+        "alive_and_archive"
+        if "-ia" in args or "--include-archived" in args
+        else "alive_only"
+    )
+
+
+@responses.activate
+@pytest.mark.parametrize("count", [0, 499, 500])
+def test_finetune_archive_list_fetches_one_page_and_hints_only_when_full(count):
+    base = "https://gw.example/api/v2/workspaces/ws1"
+    responses.add(
+        responses.GET,
+        f"{base}/finetune/jobs",
+        json={"finetune_jobs": [{"metadata": {"id": f"ft-{i}"}} for i in range(count)]},
+        status=200,
+    )
+    client = APIClient(workspace_id="ws1", auth_token="tok", url=base)
+    with (
+        patch("leptonai.cli.finetune.APIClient", return_value=client),
+        patch("leptonai.cli.finetune._print_finetune_jobs_table") as table,
+    ):
+        result = CliRunner().invoke(finetune, ["list", "-ia"])
+
+    assert result.exit_code == 0, result.output
+    assert len(responses.calls) == 1
+    assert parse_qs(urlparse(responses.calls[0].request.url).query) == {
+        "job_query_mode": ["alive_and_archive"],
+        "page": ["1"],
+        "page_size": ["500"],
+    }
+    assert len(table.call_args.args[0]) == count
+    output = " ".join(result.output.split())
+    if count == 500:
+        assert "More matches may be available." in output
+        assert "--page 2 --page-size 500" in output
+    else:
+        assert "next page" not in output
+
+
+def test_finetune_archive_list_hint_uses_explicit_pagination():
+    client = SimpleNamespace(
+        finetune=SimpleNamespace(list_all=Mock(return_value=[Mock(), Mock()])),
+        get_dashboard_base_url=lambda: None,
+    )
+    with (
+        patch("leptonai.cli.finetune.APIClient", return_value=client),
+        patch("leptonai.cli.finetune._print_finetune_jobs_table"),
+    ):
+        result = CliRunner().invoke(
+            finetune, ["list", "-ia", "--page", "3", "--page-size", "2"]
+        )
+    assert result.exit_code == 0, result.output
+    assert "--page 4 --page-size 2" in " ".join(result.output.split())
 
 
 def _invoke_trainers(args):
