@@ -336,6 +336,8 @@ FINETUNE_STATE_FILTER_VALUES = (
     "Deleted",
 )
 
+ARCHIVED_FINETUNE_LIST_PAGE_SIZE = 500
+
 
 @finetune.command(name="list")
 @click.option(
@@ -418,7 +420,11 @@ FINETUNE_STATE_FILTER_VALUES = (
     "-ia",
     is_flag=True,
     default=False,
-    help="Include archived jobs (alive_and_archive).",
+    help=(
+        "Include archived jobs (alive_and_archive). Defaults to the first"
+        f" {ARCHIVED_FINETUNE_LIST_PAGE_SIZE} matches; use --page and --page-size"
+        " to paginate."
+    ),
 )
 def list_command(
     q: Optional[str],
@@ -445,6 +451,12 @@ def list_command(
         else LeptonJobQueryMode.AliveOnly.value
     )
     label_selector = labels_to_selector(labels, base_query=query)
+    if include_archived:
+        # Archive pages query BigQuery; avoid fetching the entire history.
+        page = page if page is not None else 1
+        page_size = (
+            page_size if page_size is not None else ARCHIVED_FINETUNE_LIST_PAGE_SIZE
+        )
     jobs = client.finetune.list_all(
         job_query_mode=job_query_mode,
         q=q,
@@ -459,6 +471,13 @@ def list_command(
         console.print("[yellow]No finetune jobs match the specified filters.[/yellow]")
         return
     _print_finetune_jobs_table(jobs, dashboard_base_url=client.get_dashboard_base_url())
+    if include_archived and len(jobs) >= page_size:
+        console.print(
+            f"[yellow]Showing page {page} ({page_size} matching jobs). More matches"
+            " may be available.[/] Use"
+            f" --page {page + 1} --page-size {page_size} with the same filters"
+            " to fetch the next page."
+        )
 
 
 @finetune.command(name="get")
