@@ -180,6 +180,13 @@ def _get_token_expires_at(
         return min(candidate_expires)
 
 
+def _mask_auth_token(auth_token: Optional[str]) -> Optional[str]:
+    """Return a masked token preview, or None when no token is present."""
+    if not auth_token:
+        return None
+    return f"{auth_token[:2]}****{auth_token[-2:]}"
+
+
 def _get_full_workspace_api_url(workspace_id) -> str:
     """
     Get the full URL for the API of a workspace.

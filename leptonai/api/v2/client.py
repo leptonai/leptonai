@@ -41,6 +41,7 @@ from .utils import (
     WorkspaceError,
     WorkspaceForbiddenError,
     _get_full_workspace_api_url,
+    _mask_auth_token,
     WorkspaceUnauthorizedError,
     WorkspaceNotFoundError,
     _get_workspace_origin_url,
@@ -213,11 +214,12 @@ class APIClient(object):
         #  - environment variable LEPTON_WORKSPACE_ID
         #  - current workspace of the workspace record
         # and if there is still no choice, we will throw an error.
-        workspace_id = (
-            workspace_id
-            or os.environ.get("LEPTON_WORKSPACE_ID")
-            or (WorkspaceRecord.current().id_ if WorkspaceRecord.current() else None)
-        )
+        explicit_workspace_id = workspace_id
+        env_workspace_id = os.environ.get("LEPTON_WORKSPACE_ID")
+        current_workspace = WorkspaceRecord.current()
+        current_workspace_id = current_workspace.id_ if current_workspace else None
+        workspace_id = explicit_workspace_id or env_workspace_id or current_workspace_id
+        selected_by_env = not explicit_workspace_id and bool(env_workspace_id)
         if workspace_id is None:
             raise WorkspaceConfigurationError(
                 "You must specify workspace_id or set LEPTON_WORKSPACE_ID in the"
@@ -242,6 +244,41 @@ class APIClient(object):
                 else None
             )
         )
+        if not auth_token or not auth_token.strip():
+            if selected_by_env:
+                if current_workspace_id and current_workspace_id != workspace_id:
+                    hint = (
+                        "Set LEPTON_WORKSPACE_TOKEN, log in with `lep login -c"
+                        f" {workspace_id}:<auth_token>`, or unset/update"
+                        " LEPTON_WORKSPACE_ID (currently logged in to workspace"
+                        f" '{current_workspace_id}')."
+                    )
+                else:
+                    hint = (
+                        "Set LEPTON_WORKSPACE_TOKEN, log in with `lep login -c"
+                        f" {workspace_id}:<auth_token>`, or unset/update"
+                        " LEPTON_WORKSPACE_ID."
+                    )
+                message = (
+                    f"No authentication token found for workspace '{workspace_id}'"
+                    f" (selected via LEPTON_WORKSPACE_ID). {hint}"
+                )
+            elif explicit_workspace_id:
+                message = (
+                    f"No authentication token found for workspace '{workspace_id}'."
+                    " Provide auth_token, set LEPTON_WORKSPACE_TOKEN, or log in with"
+                    f" `lep login -c {workspace_id}:<auth_token>`."
+                )
+            else:
+                message = (
+                    f"No authentication token found for workspace '{workspace_id}'."
+                    " Set LEPTON_WORKSPACE_TOKEN or log in again with `lep login -c"
+                    f" {workspace_id}:<auth_token>`."
+                )
+            raise WorkspaceConfigurationError(
+                message,
+                workspace_id=workspace_id,
+            )
         # We will then resolve the url in a similar order.
         url = (
             url
@@ -312,7 +349,7 @@ class APIClient(object):
             "Current workspace info:\n"
             f"  id: {self.workspace_id}\n"
             f"  url: {self.url}\n"
-            f"  auth_token: {self.auth_token[:2]}****{self.auth_token[-2:]}\n"
+            f"  auth_token: {_mask_auth_token(self.auth_token)}\n"
             f"  workspace_origin_url: {self.workspace_origin_url}"
         )
 
@@ -671,11 +708,7 @@ class APIClient(object):
             if timeout is not None
             else self._get("/workspace")
         )
-        auth_token_hint = (
-            self.auth_token[:2] + "****" + self.auth_token[-2:]
-            if self.auth_token
-            else ""
-        )
+        auth_token_hint = _mask_auth_token(self.auth_token) or ""
 
         if response.status_code == 401:
             raise WorkspaceUnauthorizedError(
