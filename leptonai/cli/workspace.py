@@ -24,6 +24,7 @@ from ..api.v2.utils import (
     WorkspaceNotFoundError,
     WorkspaceUnauthorizedError,
     _get_full_workspace_api_url,
+    _mask_auth_token,
 )
 
 console = Console(highlight=False)
@@ -251,11 +252,7 @@ def list_command(debug, keyword=None):
         )
         name_id_cell = f"{name_line}\n{id_line}"
         # Build masked token
-        token_cell = (
-            info.auth_token[:2] + "****" + info.auth_token[-2:]
-            if info.auth_token
-            else ""
-        )
+        token_cell = _mask_auth_token(info.auth_token) or ""
         # Build expires cell
         expires_cell = "-"
         # If missing, try to refresh once from server

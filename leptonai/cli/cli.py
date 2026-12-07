@@ -11,6 +11,7 @@ from leptonai.api.v2.utils import (
     WorkspaceNotFoundError,
     WorkspaceForbiddenError,
     _get_full_workspace_api_url,
+    _mask_auth_token,
 )
 from .util import console
 from .client import APIClient
@@ -164,9 +165,8 @@ def login(
             # Note: Set LOGURU_LEVEL=TRACE to see these debug logs
             logger.trace(
                 f"Current workspace info:\n  id: {current_ws.id_}\n  url:"
-                f" {current_ws.url}\n  display_name: {current_ws.display_name}\n "
-                " auth_token:"
-                f" {current_ws.auth_token[:2]}****{current_ws.auth_token[-2:] if current_ws.auth_token else None}\n"
+                f" {current_ws.url}\n  display_name: {current_ws.display_name}\n"
+                f"  auth_token: {_mask_auth_token(current_ws.auth_token)}\n"
                 f"  workspace_origin_url: {current_ws.workspace_origin_url}"
             )
         else:
