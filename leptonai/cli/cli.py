@@ -32,6 +32,7 @@ from . import template
 from . import finetune
 from . import slurm
 from . import dynamo
+from . import sandbox
 
 from .util import click_group
 
@@ -87,6 +88,7 @@ template.add_command(lep)
 finetune.add_command(lep)
 slurm.add_command(lep)
 dynamo.add_command(lep)
+sandbox.add_command(lep)
 
 
 @lep.command()

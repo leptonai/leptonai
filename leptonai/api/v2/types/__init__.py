@@ -5,6 +5,7 @@ Shared data types for the NVIDIA DGX Cloud Lepton API (v2).
 
 # pre-import all modules so they can be used in type hints in editors easily.
 from . import affinity
+from . import agent_sandbox
 from . import auth
 from . import common
 from . import dedicated_node_group
