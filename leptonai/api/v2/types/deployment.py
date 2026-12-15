@@ -38,6 +38,7 @@ class Mount(BaseModel):
     from_: str = Field(..., alias="from")
     mount_path: str
     mount_options: Optional[MountOptions] = None
+    read_only: Optional[bool] = None
 
 
 class DataSourceAttachment(BaseModel):
