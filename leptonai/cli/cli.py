@@ -13,7 +13,7 @@ from leptonai.api.v2.utils import (
     _get_full_workspace_api_url,
     _mask_auth_token,
 )
-from .util import console
+from .util import console, err_console
 from .client import APIClient
 from leptonai.api.v2.workspace_record import WorkspaceRecord
 from loguru import logger
@@ -451,7 +451,8 @@ def check_lepton_version():
 
         logger.trace(f"Local version: {local_ver}, latest version: {latest_ver}")
         if Version(local_ver) < Version(latest_ver):
-            console.print(
+            # stderr, so the notice never mixes into a command's stdout result.
+            err_console.print(
                 f"[yellow]A newer version of leptonai ({latest_ver}) is available. You"
                 f" are using {local_ver}. Run `pip install -U leptonai` to upgrade.[/]"
             )
